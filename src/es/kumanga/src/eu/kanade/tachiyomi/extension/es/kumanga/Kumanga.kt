@@ -99,7 +99,7 @@ abstract class Kumanga : KeiSource() {
     ): SMangaUpdate {
         val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val details = parseDetails(document).apply { url = manga.url }
-        return SMangaUpdate(details, parseChapters(document, manga.url.toMangaId()))
+        return SMangaUpdate(details, parseChapters(document))
     }
 
     private fun parseDetails(document: Document) = SManga.create().apply {
@@ -120,20 +120,23 @@ abstract class Kumanga : KeiSource() {
 
     private fun Document.infoValue(title: String) = selectFirst(".media-info-list__item:has(.media-info-list__title:contains($title)) .media-info-list__value")?.text()
 
-    private fun parseChapters(document: Document, mangaId: Int): List<SChapter> {
-        val listed = document.select(".media-chapters-list a.media-chapter__link").map { element ->
+    private fun parseChapters(document: Document): List<SChapter> {
+        val listed = document.select(".media-chs-list a.media-chapter__link").map { element ->
             SChapter.create().apply {
                 setUrlWithoutDomain(element.absUrl("href"))
-                name = buildString {
-                    append(element.selectFirst(".media-chapter__name strong")!!.text())
-                    element.selectFirst(".media-chapter__name .no_mobil")?.textOrNull()?.let { append(": ", it) }
-                }
+                name = element.selectFirst(".media-chapter__name strong")!!.text()
             }
         }
-        val others = document.selectFirst("script:containsData(OTHER_CHAPTERS)")?.data()
-            ?.let { OTHER_CHAPTERS_REGEX.find(it)!!.groupValues[1].parseAs<List<OtherChapterDto>>() }
+        // The page only links the newest chapters; the full list lives in the JSON-LD block.
+        val listedUrls = listed.mapTo(mutableSetOf()) { it.url }
+        val others = document.select("script[type=application/ld+json]")
+            .firstOrNull { it.data().contains("\"workExample\"") }
+            ?.data()
+            ?.parseAs<BookDto>()
+            ?.workExample
             .orEmpty()
-            .map { it.toSChapter(mangaId) }
+            .map { it.toSChapter() }
+            .filter { it.url !in listedUrls }
         return listed + others
     }
 
@@ -205,6 +208,5 @@ abstract class Kumanga : KeiSource() {
 
     companion object {
         private val HEX_REGEX = Regex("(?:[0-9A-Fa-f]{2})+")
-        private val OTHER_CHAPTERS_REGEX = Regex("""OTHER_CHAPTERS\s*=\s*(\[.*])\s*;""", RegexOption.DOT_MATCHES_ALL)
     }
 }
