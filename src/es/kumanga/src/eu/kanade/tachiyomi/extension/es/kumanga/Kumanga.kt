@@ -81,12 +81,13 @@ abstract class Kumanga : KeiSource() {
     }
 
     private suspend fun searchByText(page: Int, query: String): MangasPage {
-        // KM-DIAG5: this client keeps no cookie jar, so the /mangalist cookies
-        // are carried into the ajax call by hand with jar semantics (last value
-        // wins, deletions dropped). Token candidates are labeled by origin and
-        // the sec_token cookie goes first: the cold response carries the full
-        // security cookie suite, and the page script may read its state token
-        // from that cookie rather than from the page. First non-empty wins.
+        // KM-DIAG6: the site script never assigns the search token; the server
+        // embeds it in the /mangalist inline state. The old extraction only
+        // ever matched one value on the page: the Cloudflare analytics beacon
+        // token, a site-wide constant. Candidates are now any token-shaped
+        // value on the page, beacon excluded, plus the sec_token cookie. On
+        // total failure the error dumps masked contexts of the first "token"
+        // occurrences so the real embedding becomes visible.
         val listResponse = client.get("$baseUrl/mangalist", Fetch.DOCUMENT)
         val jar = LinkedHashMap<String, String>()
         listResponse.headers("Set-Cookie").forEach { header ->
@@ -104,7 +105,7 @@ abstract class Kumanga : KeiSource() {
         val candidates = tokenCandidates(html, jar["sec_token"])
         if (candidates.isEmpty()) {
             throw IllegalStateException(
-                "KM-DIAG5: sin token (len=${html.length}, cookies=${jar.keys})",
+                "KM-DIAG6: sin candidatos; ${tokenContexts(html)}; cookies=${jar.keys}",
             )
         }
         val postHeaders = if (jar.isEmpty()) {
@@ -134,34 +135,59 @@ abstract class Kumanga : KeiSource() {
         }
         val tried = candidates.map { (origin, token) -> "$origin:${token.take(4)}…(${token.length})" }
         throw IllegalStateException(
-            "KM-DIAG5: todos vacío; probados=$tried; cookies=${jar.keys}",
+            "KM-DIAG6: todos vacío; probados=$tried; ${tokenContexts(html)}; cookies=${jar.keys}",
         )
     }
 
-    // Every plausible search token, labeled by origin: the sec_token cookie
-    // value first when present, then regex matches on the page in order,
-    // then form, meta and data-attribute carriers.
+    // Every token-shaped value on the page, labeled by origin: any "token"
+    // key with a long alphanumeric value (the Cloudflare beacon token is
+    // excluded by its cf-beacon context), then Jsoup carriers, then the
+    // sec_token cookie value.
     private fun tokenCandidates(html: String, secToken: String?): List<Pair<String, String>> {
-        val found = LinkedHashSet<String>()
-        TOKEN_REGEX.findAll(html).forEach { match ->
+        val labeled = mutableListOf<Pair<String, String>>()
+        val seen = HashSet<String>()
+        TOKEN_VALUE_REGEX.findAll(html).forEach { match ->
+            val contextStart = (match.range.first - 60).coerceAtLeast(0)
+            if (html.substring(contextStart, match.range.first).contains("cf-beacon")) {
+                return@forEach
+            }
             val value = match.groupValues[1].ifEmpty { match.groupValues[2] }
-            if (value.isNotEmpty()) found.add(value)
+            if (value.isNotEmpty() && seen.add(value)) labeled.add("html" to value)
         }
         val document = Jsoup.parse(html)
         document.selectFirst("input[name=token]")?.attr("value")
-            ?.takeIf { it.isNotBlank() }?.let { found.add(it) }
+            ?.takeIf { it.isNotBlank() && seen.add(it) }?.let { labeled.add("html" to it) }
         document.selectFirst("meta[name*=token i]")?.attr("content")
-            ?.takeIf { it.isNotBlank() }?.let { found.add(it) }
+            ?.takeIf { it.isNotBlank() && seen.add(it) }?.let { labeled.add("html" to it) }
         document.selectFirst("[data-token]")?.attr("data-token")
-            ?.takeIf { it.isNotBlank() }?.let { found.add(it) }
-        val labeled = mutableListOf<Pair<String, String>>()
-        if (!secToken.isNullOrBlank()) {
+            ?.takeIf { it.isNotBlank() && seen.add(it) }?.let { labeled.add("html" to it) }
+        if (!secToken.isNullOrBlank() && seen.add(secToken)) {
             labeled.add("sec_cookie" to secToken)
         }
-        found.take(MAX_TOKEN_CANDIDATES)
-            .filter { it != secToken }
-            .forEach { labeled.add("html" to it) }
-        return labeled
+        return labeled.take(MAX_TOKEN_CANDIDATES)
+    }
+
+    // Masked contexts of the first "token" occurrences on the page: long
+    // values are cut to a prefix plus length so the embedding format (key,
+    // punctuation, neighbours) stays readable without exposing the values.
+    private fun tokenContexts(html: String): String {
+        val indices = mutableListOf<Int>()
+        var from = 0
+        while (indices.size < MAX_TOKEN_SNIPPETS) {
+            val at = html.indexOf("token", from, ignoreCase = true)
+            if (at < 0) break
+            indices.add(at)
+            from = at + "token".length
+        }
+        if (indices.isEmpty()) return "tokenHits=0"
+        val snippets = indices.map { at ->
+            val start = (at - 40).coerceAtLeast(0)
+            val end = (at + 90).coerceAtMost(html.length)
+            html.substring(start, end)
+                .replace(LONG_VALUE_REGEX) { "${it.value.take(6)}…(${it.value.length})" }
+                .replace(WHITESPACE_REGEX, " ")
+        }
+        return "snippets=$snippets"
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
@@ -299,7 +325,13 @@ abstract class Kumanga : KeiSource() {
     companion object {
         private val HEX_REGEX = Regex("(?:[0-9A-Fa-f]{2})+")
         private const val PER_PAGE = 24
-        private const val MAX_TOKEN_CANDIDATES = 5
-        private val TOKEN_REGEX = Regex("""token["']?\s*[:=]\s*["']([^"']{8,128})["']|&token=([A-Za-z0-9%+/=_-]{8,128})""")
+        private const val MAX_TOKEN_CANDIDATES = 6
+        private const val MAX_TOKEN_SNIPPETS = 3
+        private val TOKEN_VALUE_REGEX = Regex(
+            """["']?token["']?\s*[:=]\s*["']([A-Za-z0-9+/=_-]{8,128})["']|&token=([A-Za-z0-9%+/=_-]{8,128})""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val LONG_VALUE_REGEX = Regex("[A-Za-z0-9+/=_-]{16,}")
+        private val WHITESPACE_REGEX = Regex("\\s+")
     }
 }
