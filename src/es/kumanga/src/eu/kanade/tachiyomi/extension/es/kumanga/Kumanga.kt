@@ -6,6 +6,7 @@ import eu.kanade.tachiyomi.source.model.FilterList
 import keiyoushi.annotation.Source
 import keiyoushi.network.Fetch
 import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
 import keiyoushi.source.model.MangasPage
@@ -21,6 +22,7 @@ import keiyoushi.utils.parseAs
 import keiyoushi.utils.runWebView
 import keiyoushi.utils.textOrNull
 import kotlinx.serialization.json.JsonElement
+import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -53,6 +55,9 @@ abstract class Kumanga : KeiSource() {
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
+        // Text search no longer comes back in the /mangalist HTML; the site's own
+        // search still runs on the ajax endpoint it has always used.
+        if (query.isNotBlank()) return searchByText(page, query.trim(), filters)
         val url = baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("mangalist")
             filters.filterIsInstance<CheckBoxGroup>().forEach { group ->
@@ -72,6 +77,22 @@ abstract class Kumanga : KeiSource() {
         }
         val hasNextPage = document.selectFirst(".section-nav-pagination a[href]:has(.fa-chevron-right)") != null
         return MangasPage(mangas, hasNextPage)
+    }
+
+    private suspend fun searchByText(page: Int, query: String, filters: FilterList): MangasPage {
+        val body = FormBody.Builder().apply {
+            add("contentType", "manga")
+            add("page", page.toString())
+            add("perPage", PER_PAGE.toString())
+            add("keywords", query)
+            filters.filterIsInstance<CheckBoxGroup>().forEach { group ->
+                val param = AJAX_FILTER_PARAMS.getValue(group.param)
+                group.state.filter { it.state }.forEach { add("$param[${it.value}]", it.value) }
+            }
+        }.build()
+        val result = client.post("$baseUrl/backend/ajax/searchengine2.php", Fetch.XHR, body)
+            .parseAs<SearchResponseDto>()
+        return MangasPage(result.contents.map { it.toSManga() }, page * PER_PAGE < result.totalContents)
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
@@ -208,5 +229,13 @@ abstract class Kumanga : KeiSource() {
 
     companion object {
         private val HEX_REGEX = Regex("(?:[0-9A-Fa-f]{2})+")
+        private const val PER_PAGE = 24
+
+        // The ajax endpoint names its filters differently from /mangalist.
+        private val AJAX_FILTER_PARAMS = mapOf(
+            "types" to "type_filter",
+            "status" to "status_filter",
+            "categories" to "category_filter",
+        )
     }
 }
