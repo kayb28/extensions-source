@@ -81,11 +81,12 @@ abstract class Kumanga : KeiSource() {
     }
 
     private suspend fun searchByText(page: Int, query: String): MangasPage {
-        // KM-DIAG4: this client keeps no cookie jar, so the /mangalist cookies
+        // KM-DIAG5: this client keeps no cookie jar, so the /mangalist cookies
         // are carried into the ajax call by hand with jar semantics (last value
-        // wins, deletions dropped). Token candidates are labeled by origin: the
-        // page HTML, plus the sec_token cookie, which the page script may read
-        // its state token from. The first non-empty answer wins.
+        // wins, deletions dropped). Token candidates are labeled by origin and
+        // the sec_token cookie goes first: the cold response carries the full
+        // security cookie suite, and the page script may read its state token
+        // from that cookie rather than from the page. First non-empty wins.
         val listResponse = client.get("$baseUrl/mangalist", Fetch.DOCUMENT)
         val jar = LinkedHashMap<String, String>()
         listResponse.headers("Set-Cookie").forEach { header ->
@@ -103,7 +104,7 @@ abstract class Kumanga : KeiSource() {
         val candidates = tokenCandidates(html, jar["sec_token"])
         if (candidates.isEmpty()) {
             throw IllegalStateException(
-                "KM-DIAG4: sin token (len=${html.length}, cookies=${jar.keys})",
+                "KM-DIAG5: sin token (len=${html.length}, cookies=${jar.keys})",
             )
         }
         val postHeaders = if (jar.isEmpty()) {
@@ -133,13 +134,13 @@ abstract class Kumanga : KeiSource() {
         }
         val tried = candidates.map { (origin, token) -> "$origin:${token.take(4)}…(${token.length})" }
         throw IllegalStateException(
-            "KM-DIAG4: todos vacío; probados=$tried; cookies=${jar.keys}",
+            "KM-DIAG5: todos vacío; probados=$tried; cookies=${jar.keys}",
         )
     }
 
-    // Every plausible search token, labeled by origin: regex matches on the
-    // page in order, then form, meta and data-attribute carriers, then the
-    // sec_token cookie value.
+    // Every plausible search token, labeled by origin: the sec_token cookie
+    // value first when present, then regex matches on the page in order,
+    // then form, meta and data-attribute carriers.
     private fun tokenCandidates(html: String, secToken: String?): List<Pair<String, String>> {
         val found = LinkedHashSet<String>()
         TOKEN_REGEX.findAll(html).forEach { match ->
@@ -153,10 +154,13 @@ abstract class Kumanga : KeiSource() {
             ?.takeIf { it.isNotBlank() }?.let { found.add(it) }
         document.selectFirst("[data-token]")?.attr("data-token")
             ?.takeIf { it.isNotBlank() }?.let { found.add(it) }
-        val labeled = found.take(MAX_TOKEN_CANDIDATES).map { "html" to it }.toMutableList()
-        if (!secToken.isNullOrBlank() && found.none { it == secToken }) {
+        val labeled = mutableListOf<Pair<String, String>>()
+        if (!secToken.isNullOrBlank()) {
             labeled.add("sec_cookie" to secToken)
         }
+        found.take(MAX_TOKEN_CANDIDATES)
+            .filter { it != secToken }
+            .forEach { labeled.add("html" to it) }
         return labeled
     }
 
