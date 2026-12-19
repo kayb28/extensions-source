@@ -6,6 +6,7 @@ import eu.kanade.tachiyomi.source.model.FilterList
 import keiyoushi.annotation.Source
 import keiyoushi.network.Fetch
 import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
 import keiyoushi.source.model.MangasPage
@@ -21,11 +22,13 @@ import keiyoushi.utils.parseAs
 import keiyoushi.utils.runWebView
 import keiyoushi.utils.textOrNull
 import kotlinx.serialization.json.JsonElement
+import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.io.ByteArrayInputStream
 import java.io.IOException
@@ -53,13 +56,14 @@ abstract class Kumanga : KeiSource() {
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
+        // /mangalist no longer returns search results when keywords are supplied.
+        if (query.isNotBlank()) return searchByText(page, query.trim())
         val url = baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("mangalist")
             filters.filterIsInstance<CheckBoxGroup>().forEach { group ->
                 val values = group.state.filter { it.state }.joinToString("-") { it.value }
                 if (values.isNotEmpty()) addQueryParameter(group.param, values)
             }
-            if (query.isNotBlank()) addQueryParameter("keywords", query.trim())
             addQueryParameter("page", page.toString())
         }.build()
         val document = client.get(url, Fetch.DOCUMENT).asJsoup()
@@ -72,6 +76,45 @@ abstract class Kumanga : KeiSource() {
         }
         val hasNextPage = document.selectFirst(".section-nav-pagination a[href]:has(.fa-chevron-right)") != null
         return MangasPage(mangas, hasNextPage)
+    }
+
+    private suspend fun searchByText(page: Int, query: String): MangasPage {
+        val body = FormBody.Builder()
+            .add("contentType", "manga")
+            .add("page", page.toString())
+            .add("perPage", SEARCH_PER_PAGE.toString())
+            .add("token", fetchSearchToken())
+            .add("keywords", query)
+            .build()
+        val responseBody = client.post(
+            "$baseUrl/backend/ajax/searchengine2.php",
+            Fetch.XHR.from("$baseUrl/mangalist"),
+            body,
+        ).use { it.body.string() }
+        if (responseBody.isBlank()) {
+            throw IOException("Empty response from Kumanga search endpoint")
+        }
+        val result = responseBody.parseAs<SearchResponseDto>()
+        return MangasPage(
+            mangas = result.contents.map { it.toSManga() },
+            hasNextPage = page * SEARCH_PER_PAGE < result.totalContents,
+        )
+    }
+
+    // The ajax search endpoint requires a token embedded in /mangalist; without it
+    // the server responds HTTP 200 with an empty body.
+    private suspend fun fetchSearchToken(): String {
+        val html = client.get("$baseUrl/mangalist", Fetch.DOCUMENT).use { it.body.string() }
+        TOKEN_REGEX.find(html)?.let { match ->
+            return match.groupValues.drop(1).first { it.isNotEmpty() }
+        }
+        val document = Jsoup.parse(html)
+        document.selectFirst("input[name=token], meta[name*=token i]")?.let { el ->
+            val value = if (el.tagName() == "input") el.attr("value") else el.attr("content")
+            if (value.isNotBlank()) return value
+        }
+        document.selectFirst("[data-token]")?.attr("data-token")?.takeIf { it.isNotBlank() }?.let { return it }
+        throw IOException("Search token not found in /mangalist")
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
@@ -99,7 +142,7 @@ abstract class Kumanga : KeiSource() {
     ): SMangaUpdate {
         val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val details = parseDetails(document).apply { url = manga.url }
-        return SMangaUpdate(details, parseChapters(document, manga.url.toMangaId()))
+        return SMangaUpdate(details, parseChapters(document))
     }
 
     private fun parseDetails(document: Document) = SManga.create().apply {
@@ -120,20 +163,23 @@ abstract class Kumanga : KeiSource() {
 
     private fun Document.infoValue(title: String) = selectFirst(".media-info-list__item:has(.media-info-list__title:contains($title)) .media-info-list__value")?.text()
 
-    private fun parseChapters(document: Document, mangaId: Int): List<SChapter> {
-        val listed = document.select(".media-chapters-list a.media-chapter__link").map { element ->
+    private fun parseChapters(document: Document): List<SChapter> {
+        val listed = document.select(".media-chs-list a.media-chapter__link").map { element ->
             SChapter.create().apply {
                 setUrlWithoutDomain(element.absUrl("href"))
-                name = buildString {
-                    append(element.selectFirst(".media-chapter__name strong")!!.text())
-                    element.selectFirst(".media-chapter__name .no_mobil")?.textOrNull()?.let { append(": ", it) }
-                }
+                name = element.selectFirst(".media-chapter__name strong")!!.text()
             }
         }
-        val others = document.selectFirst("script:containsData(OTHER_CHAPTERS)")?.data()
-            ?.let { OTHER_CHAPTERS_REGEX.find(it)!!.groupValues[1].parseAs<List<OtherChapterDto>>() }
+        // The page only links the newest chapters; the full list lives in the JSON-LD block.
+        val listedUrls = listed.mapTo(mutableSetOf()) { it.url }
+        val others = document.select("script[type=application/ld+json]")
+            .firstOrNull { it.data().contains("\"workExample\"") }
+            ?.data()
+            ?.parseAs<BookDto>()
+            ?.workExample
             .orEmpty()
-            .map { it.toSChapter(mangaId) }
+            .map { it.toSChapter() }
+            .filter { it.url !in listedUrls }
         return listed + others
     }
 
@@ -205,6 +251,10 @@ abstract class Kumanga : KeiSource() {
 
     companion object {
         private val HEX_REGEX = Regex("(?:[0-9A-Fa-f]{2})+")
-        private val OTHER_CHAPTERS_REGEX = Regex("""OTHER_CHAPTERS\s*=\s*(\[.*])\s*;""", RegexOption.DOT_MATCHES_ALL)
+        private const val SEARCH_PER_PAGE = 24
+        private val TOKEN_REGEX = Regex(
+            """(?:\btoken["']?\s*[:=]\s*["']([^"']{8,256})["']|[?&]token=([A-Za-z0-9%+/=_-]{8,256}))""",
+            RegexOption.IGNORE_CASE,
+        )
     }
 }

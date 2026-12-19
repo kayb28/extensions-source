@@ -11,7 +11,8 @@
             );
             const [, item, index, list] =
                 loop.getAttribute(forAttr).match(/^\s*\(?\s*([\w$]+)\s*(?:,\s*([\w$]+))?\s*\)?\s+(?:in|of)\s+([\s\S]+)$/) ?? [];
-            if (!binding || !list) return null;
+            // The reader also renders a decoy list (bImages); only `images` holds the real pages.
+            if (!binding || list?.trim() !== 'images') return null;
             const items = window.Alpine.evaluate(loop, list);
             if (!Array.isArray(items) || items.length === 0) return null;
             return [...items].map((value, i) =>
