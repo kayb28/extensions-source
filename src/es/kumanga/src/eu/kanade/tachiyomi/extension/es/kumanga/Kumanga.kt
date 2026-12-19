@@ -57,7 +57,7 @@ abstract class Kumanga : KeiSource() {
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         // Text search no longer comes back in the /mangalist HTML; the site's own
         // search still runs on the ajax endpoint it has always used.
-        if (query.isNotBlank()) return searchByText(page, query.trim(), filters)
+        if (query.isNotBlank()) return searchByText(page, query.trim())
         val url = baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("mangalist")
             filters.filterIsInstance<CheckBoxGroup>().forEach { group ->
@@ -79,20 +79,35 @@ abstract class Kumanga : KeiSource() {
         return MangasPage(mangas, hasNextPage)
     }
 
-    private suspend fun searchByText(page: Int, query: String, filters: FilterList): MangasPage {
+    private suspend fun searchByText(page: Int, query: String): MangasPage {
         val body = FormBody.Builder().apply {
             add("contentType", "manga")
             add("page", page.toString())
             add("perPage", PER_PAGE.toString())
+            add("token", fetchSearchToken())
             add("keywords", query)
-            filters.filterIsInstance<CheckBoxGroup>().forEach { group ->
-                val param = AJAX_FILTER_PARAMS.getValue(group.param)
-                group.state.filter { it.state }.forEach { add("$param[${it.value}]", it.value) }
-            }
         }.build()
-        val result = client.post("$baseUrl/backend/ajax/searchengine2.php", Fetch.XHR, body)
-            .parseAs<SearchResponseDto>()
+        val text = client.post("$baseUrl/backend/ajax/searchengine2.php", Fetch.XHR, body)
+            .use { it.body.string() }
+        if (text.isBlank()) throw IllegalStateException("KM-DIAG: token enviado, respuesta vacía")
+        val result = text.parseAs<SearchResponseDto>()
         return MangasPage(result.contents.map { it.toSManga() }, page * PER_PAGE < result.totalContents)
+    }
+
+    // The ajax endpoint now demands a token that the server embeds in the
+    // /mangalist page script; without it the endpoint answers with an empty body.
+    private suspend fun fetchSearchToken(): String {
+        val html = client.get("$baseUrl/mangalist", Fetch.DOCUMENT).use { it.body.string() }
+        TOKEN_REGEX.find(html)?.let { match ->
+            return match.groupValues[1].ifEmpty { match.groupValues[2] }
+        }
+        val at = html.indexOf("token")
+        val context = if (at >= 0) {
+            html.substring(at, minOf(at + SNIPPET_LENGTH, html.length))
+        } else {
+            "sin 'token' en el HTML (len=${html.length})"
+        }
+        throw IllegalStateException("KM-DIAG token no hallado: $context")
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
@@ -230,12 +245,7 @@ abstract class Kumanga : KeiSource() {
     companion object {
         private val HEX_REGEX = Regex("(?:[0-9A-Fa-f]{2})+")
         private const val PER_PAGE = 24
-
-        // The ajax endpoint names its filters differently from /mangalist.
-        private val AJAX_FILTER_PARAMS = mapOf(
-            "types" to "type_filter",
-            "status" to "status_filter",
-            "categories" to "category_filter",
-        )
+        private const val SNIPPET_LENGTH = 280
+        private val TOKEN_REGEX = Regex("""token["']?\s*[:=]\s*["']([^"']{8,128})["']|&token=([A-Za-z0-9%+/=_-]{8,128})""")
     }
 }
