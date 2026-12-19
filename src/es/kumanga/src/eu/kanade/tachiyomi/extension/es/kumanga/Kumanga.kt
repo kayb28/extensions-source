@@ -81,28 +81,38 @@ abstract class Kumanga : KeiSource() {
     }
 
     private suspend fun searchByText(page: Int, query: String): MangasPage {
-        // KM-DIAG3: the token likely travels bound to the session cookies the
-        // /mangalist response sets, and this client keeps no cookie jar, so the
-        // cookies are carried into the ajax call by hand. Every token candidate
-        // found on the page is tried; the first non-empty answer wins.
+        // KM-DIAG4: this client keeps no cookie jar, so the /mangalist cookies
+        // are carried into the ajax call by hand with jar semantics (last value
+        // wins, deletions dropped). Token candidates are labeled by origin: the
+        // page HTML, plus the sec_token cookie, which the page script may read
+        // its state token from. The first non-empty answer wins.
         val listResponse = client.get("$baseUrl/mangalist", Fetch.DOCUMENT)
-        val cookiePairs = listResponse.headers("Set-Cookie")
-            .map { it.substringBefore(';').trim() }
-            .filter { it.contains('=') }
+        val jar = LinkedHashMap<String, String>()
+        listResponse.headers("Set-Cookie").forEach { header ->
+            val pair = header.substringBefore(';').trim()
+            val name = pair.substringBefore('=', "").trim()
+            val value = pair.substringAfter('=', "").trim()
+            if (name.isEmpty()) return@forEach
+            if (value.isEmpty() || value.equals("deleted", ignoreCase = true)) {
+                jar.remove(name)
+            } else {
+                jar[name] = value
+            }
+        }
         val html = listResponse.use { it.body.string() }
-        val cookieNames = cookiePairs.map { it.substringBefore('=') }
-        val candidates = tokenCandidates(html)
+        val candidates = tokenCandidates(html, jar["sec_token"])
         if (candidates.isEmpty()) {
             throw IllegalStateException(
-                "KM-DIAG3: sin token en /mangalist (len=${html.length}, cookies=$cookieNames)",
+                "KM-DIAG4: sin token (len=${html.length}, cookies=${jar.keys})",
             )
         }
-        val postHeaders = if (cookiePairs.isEmpty()) {
+        val postHeaders = if (jar.isEmpty()) {
             headers
         } else {
-            headers.newBuilder().add("Cookie", cookiePairs.joinToString("; ")).build()
+            val cookieHeader = jar.entries.joinToString("; ") { "${it.key}=${it.value}" }
+            headers.newBuilder().add("Cookie", cookieHeader).build()
         }
-        for (token in candidates) {
+        for ((origin, token) in candidates) {
             val body = FormBody.Builder().apply {
                 add("contentType", "manga")
                 add("page", page.toString())
@@ -121,15 +131,16 @@ abstract class Kumanga : KeiSource() {
                 return MangasPage(result.contents.map { it.toSManga() }, page * PER_PAGE < result.totalContents)
             }
         }
-        val fingerprints = candidates.map { "${it.take(4)}…(${it.length})" }
+        val tried = candidates.map { (origin, token) -> "$origin:${token.take(4)}…(${token.length})" }
         throw IllegalStateException(
-            "KM-DIAG3: ${candidates.size} tokens, todos vacío; cookies=$cookieNames; tokens=$fingerprints",
+            "KM-DIAG4: todos vacío; probados=$tried; cookies=${jar.keys}",
         )
     }
 
-    // Every plausible search token on the /mangalist page: regex matches in
-    // order, then form, meta and data-attribute carriers.
-    private fun tokenCandidates(html: String): List<String> {
+    // Every plausible search token, labeled by origin: regex matches on the
+    // page in order, then form, meta and data-attribute carriers, then the
+    // sec_token cookie value.
+    private fun tokenCandidates(html: String, secToken: String?): List<Pair<String, String>> {
         val found = LinkedHashSet<String>()
         TOKEN_REGEX.findAll(html).forEach { match ->
             val value = match.groupValues[1].ifEmpty { match.groupValues[2] }
@@ -142,7 +153,11 @@ abstract class Kumanga : KeiSource() {
             ?.takeIf { it.isNotBlank() }?.let { found.add(it) }
         document.selectFirst("[data-token]")?.attr("data-token")
             ?.takeIf { it.isNotBlank() }?.let { found.add(it) }
-        return found.take(MAX_TOKEN_CANDIDATES)
+        val labeled = found.take(MAX_TOKEN_CANDIDATES).map { "html" to it }.toMutableList()
+        if (!secToken.isNullOrBlank() && found.none { it == secToken }) {
+            labeled.add("sec_cookie" to secToken)
+        }
+        return labeled
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
