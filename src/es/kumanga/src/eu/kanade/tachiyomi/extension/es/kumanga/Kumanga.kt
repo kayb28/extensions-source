@@ -28,6 +28,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.io.ByteArrayInputStream
 import java.io.IOException
@@ -80,34 +81,68 @@ abstract class Kumanga : KeiSource() {
     }
 
     private suspend fun searchByText(page: Int, query: String): MangasPage {
-        val body = FormBody.Builder().apply {
-            add("contentType", "manga")
-            add("page", page.toString())
-            add("perPage", PER_PAGE.toString())
-            add("token", fetchSearchToken())
-            add("keywords", query)
-        }.build()
-        val text = client.post("$baseUrl/backend/ajax/searchengine2.php", Fetch.XHR, body)
-            .use { it.body.string() }
-        if (text.isBlank()) throw IllegalStateException("KM-DIAG: token enviado, respuesta vacía")
-        val result = text.parseAs<SearchResponseDto>()
-        return MangasPage(result.contents.map { it.toSManga() }, page * PER_PAGE < result.totalContents)
+        // KM-DIAG3: the token likely travels bound to the session cookies the
+        // /mangalist response sets, and this client keeps no cookie jar, so the
+        // cookies are carried into the ajax call by hand. Every token candidate
+        // found on the page is tried; the first non-empty answer wins.
+        val listResponse = client.get("$baseUrl/mangalist", Fetch.DOCUMENT)
+        val cookiePairs = listResponse.headers("Set-Cookie")
+            .map { it.substringBefore(';').trim() }
+            .filter { it.contains('=') }
+        val html = listResponse.use { it.body.string() }
+        val cookieNames = cookiePairs.map { it.substringBefore('=') }
+        val candidates = tokenCandidates(html)
+        if (candidates.isEmpty()) {
+            throw IllegalStateException(
+                "KM-DIAG3: sin token en /mangalist (len=${html.length}, cookies=$cookieNames)",
+            )
+        }
+        val postHeaders = if (cookiePairs.isEmpty()) {
+            headers
+        } else {
+            headers.newBuilder().add("Cookie", cookiePairs.joinToString("; ")).build()
+        }
+        for (token in candidates) {
+            val body = FormBody.Builder().apply {
+                add("contentType", "manga")
+                add("page", page.toString())
+                add("perPage", PER_PAGE.toString())
+                add("token", token)
+                add("keywords", query)
+            }.build()
+            val text = client.post(
+                "$baseUrl/backend/ajax/searchengine2.php",
+                postHeaders,
+                Fetch.XHR.from("$baseUrl/mangalist"),
+                body,
+            ).use { it.body.string() }
+            if (text.isNotBlank()) {
+                val result = text.parseAs<SearchResponseDto>()
+                return MangasPage(result.contents.map { it.toSManga() }, page * PER_PAGE < result.totalContents)
+            }
+        }
+        val fingerprints = candidates.map { "${it.take(4)}…(${it.length})" }
+        throw IllegalStateException(
+            "KM-DIAG3: ${candidates.size} tokens, todos vacío; cookies=$cookieNames; tokens=$fingerprints",
+        )
     }
 
-    // The ajax endpoint now demands a token that the server embeds in the
-    // /mangalist page script; without it the endpoint answers with an empty body.
-    private suspend fun fetchSearchToken(): String {
-        val html = client.get("$baseUrl/mangalist", Fetch.DOCUMENT).use { it.body.string() }
-        TOKEN_REGEX.find(html)?.let { match ->
-            return match.groupValues[1].ifEmpty { match.groupValues[2] }
+    // Every plausible search token on the /mangalist page: regex matches in
+    // order, then form, meta and data-attribute carriers.
+    private fun tokenCandidates(html: String): List<String> {
+        val found = LinkedHashSet<String>()
+        TOKEN_REGEX.findAll(html).forEach { match ->
+            val value = match.groupValues[1].ifEmpty { match.groupValues[2] }
+            if (value.isNotEmpty()) found.add(value)
         }
-        val at = html.indexOf("token")
-        val context = if (at >= 0) {
-            html.substring(at, minOf(at + SNIPPET_LENGTH, html.length))
-        } else {
-            "sin 'token' en el HTML (len=${html.length})"
-        }
-        throw IllegalStateException("KM-DIAG token no hallado: $context")
+        val document = Jsoup.parse(html)
+        document.selectFirst("input[name=token]")?.attr("value")
+            ?.takeIf { it.isNotBlank() }?.let { found.add(it) }
+        document.selectFirst("meta[name*=token i]")?.attr("content")
+            ?.takeIf { it.isNotBlank() }?.let { found.add(it) }
+        document.selectFirst("[data-token]")?.attr("data-token")
+            ?.takeIf { it.isNotBlank() }?.let { found.add(it) }
+        return found.take(MAX_TOKEN_CANDIDATES)
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
@@ -245,7 +280,7 @@ abstract class Kumanga : KeiSource() {
     companion object {
         private val HEX_REGEX = Regex("(?:[0-9A-Fa-f]{2})+")
         private const val PER_PAGE = 24
-        private const val SNIPPET_LENGTH = 280
+        private const val MAX_TOKEN_CANDIDATES = 5
         private val TOKEN_REGEX = Regex("""token["']?\s*[:=]\s*["']([^"']{8,128})["']|&token=([A-Za-z0-9%+/=_-]{8,128})""")
     }
 }
