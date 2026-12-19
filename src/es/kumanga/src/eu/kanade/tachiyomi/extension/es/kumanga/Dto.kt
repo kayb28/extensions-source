@@ -1,7 +1,27 @@
 package eu.kanade.tachiyomi.extension.es.kumanga
 
 import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
 import kotlinx.serialization.Serializable
+
+@Serializable
+class SearchResponseDto(
+    val contents: List<SearchMangaDto> = emptyList(),
+    val totalContents: Int = 0,
+)
+
+@Serializable
+class SearchMangaDto(
+    private val id: Int,
+    private val name: String,
+    private val slug: String,
+) {
+    fun toSManga() = SManga.create().apply {
+        url = "/manga/$id/$slug"
+        title = name
+        thumbnailUrl = coverUrl(id)
+    }
+}
 
 @Serializable
 class BookDto(
