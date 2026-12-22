@@ -6,11 +6,11 @@ plugins {
 
 keiyoushi {
     name = "Lmtos"
-    versionCode = 3
+    versionCode = 4
     contentWarning = ContentWarning.MIXED
 
     source {
         lang = "es"
-        baseUrl = "https://lmtos.net"
+        baseUrl = "https://nanaseproject.com"
     }
 }

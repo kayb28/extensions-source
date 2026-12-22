@@ -6,17 +6,17 @@ plugins {
 
 keiyoushi {
     name = "ManhwaShot"
-    versionCode = 3
+    versionCode = 4
     contentWarning = ContentWarning.MIXED
 
     source {
         lang = "es"
-        baseUrl = "https://manhwashot.lat"
+        baseUrl = "https://manhwashox.org"
     }
 
     deeplink {
-        host("manhwashot.lat")
-        host("www.manhwashot.lat")
+        host("manhwashox.org")
+        host("www.manhwashox.org")
         path("/manga/..*")
         path("/genero/..*")
         path("/explorar/.*")
