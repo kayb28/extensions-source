@@ -71,7 +71,7 @@ class ChapterList(
 class Chapter(
     private val slug: String,
     private val number: Float,
-    private val createdAt: String,
+    private val createdAt: String? = null,
     val pages: List<String>? = emptyList(),
 ) {
     fun toSChapter(mangaSlug: String) = SChapter.create().apply {
