@@ -24687,13 +24687,13 @@
         "name": "Lmtos",
         "packageName": "eu.kanade.tachiyomi.extension.es.lmtoonline",
         "resources": {
-          "apkUrl": "https://github.com/kayb28/extensions-source/releases/download/b15ab65-1/tachiyomi-es.lmtoonline-v1.6.4.apk",
+          "apkUrl": "https://github.com/kayb28/extensions-source/releases/download/1ebbca5/tachiyomi-es.lmtoonline-v1.6.5.apk",
           "iconUrl": "https://cdn.jsdelivr.net/gh/kayb28/extensions-source@main/src/es/lmtoonline/res/mipmap-xxxhdpi/ic_launcher.png",
-          "jarUrl": "https://github.com/kayb28/extensions-source/releases/download/b15ab65-1/tachiyomi-es.lmtoonline-v1.6.4.jar"
+          "jarUrl": "https://github.com/kayb28/extensions-source/releases/download/1ebbca5/tachiyomi-es.lmtoonline-v1.6.5.jar"
         },
         "extensionLib": "1.6",
-        "versionCode": "106004",
-        "versionName": "1.6.4",
+        "versionCode": "106005",
+        "versionName": "1.6.5",
         "contentWarning": "CONTENT_WARNING_MIXED",
         "sources": [
           {
