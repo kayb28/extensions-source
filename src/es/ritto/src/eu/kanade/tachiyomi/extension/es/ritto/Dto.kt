@@ -1,39 +1,41 @@
 package eu.kanade.tachiyomi.extension.es.ritto
 
 import keiyoushi.source.model.SChapter
+import keiyoushi.utils.tryParse
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlin.time.Instant
 
+// The work's structured data, printed in its page as JSON-LD
 @Serializable
-class PaginationDto(
-    private val pagina: Int,
-    private val totalPaginas: Int,
-) {
-    fun hasNextPage() = pagina < totalPaginas
-}
-
-@Serializable
-class ChapterListDto(
-    val filas: List<ChapterRowDto>,
+class JsonLdDto(
+    val genre: List<String> = emptyList(),
+    val author: List<JsonLdPersonDto> = emptyList(),
+    val illustrator: List<JsonLdPersonDto> = emptyList(),
 )
 
-// One row per chapter number, one version per scan
+@Serializable
+class JsonLdPersonDto(
+    val name: String?,
+)
+
+// One row per chapter number, one version per scan, as streamed in the work page's data
 @Serializable
 class ChapterRowDto(
     private val numero: Double,
     private val etiqueta: String,
     private val titulo: String?,
-    private val versiones: List<ChapterVersionDto>,
+    val versiones: List<ChapterVersionDto>,
 ) {
     fun toSChapters() = versiones.map { version ->
-        SChapter.create().apply {
-            url = version.href
+        SChapter(
+            url = version.href,
             name = listOfNotNull(etiqueta, titulo).joinToString(" - ")
-            scanlators = (listOf(version.scan) + version.colaboradores)
-            number = numero
-            contentAccess = if (version.bloqueo != null) SChapter.ContentAccess.Locked else SChapter.ContentAccess.Open
-            dateUpload = version.publicado.toEpochMilliseconds()
-        }
+                .let { if (version.bloqueo != null) "🔒 $it" else it },
+            scanlators = listOf(version.scan) + version.colaboradores,
+            number = numero,
+            dateUpload = Instant.tryParse(version.publicado),
+        )
     }
 }
 
@@ -41,19 +43,9 @@ class ChapterRowDto(
 class ChapterVersionDto(
     val href: String,
     val scan: String,
-    val colaboradores: List<String>,
-    val publicado: Instant,
+    @SerialName("con") val colaboradores: List<String>,
+    @SerialName("iso") val publicado: String,
     val bloqueo: String?,
-)
-
-@Serializable
-class ReaderDto(
-    val servidores: List<ServerDto>,
-)
-
-@Serializable
-class ServerDto(
-    val paginas: List<String>,
 )
 
 @Serializable

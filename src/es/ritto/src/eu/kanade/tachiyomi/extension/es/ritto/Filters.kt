@@ -85,9 +85,9 @@ fun getFilters(data: FilterDataDto?) = FilterList(
         add(TypeFilter())
         add(StatusFilter())
         data?.let {
-            add(SelectFilter("Género", "genero", it.generos.toOptions("Todos")))
-            add(SelectFilter("Categoría", "categoria", it.categorias.toOptions("Todas")))
-            add(SelectFilter("Etiqueta", "etiqueta", it.labels().toOptions("Todas")))
+            if (it.generos.isNotEmpty()) add(SelectFilter("Género", "genero", it.generos.toOptions("Todos")))
+            if (it.categorias.isNotEmpty()) add(SelectFilter("Categoría", "categoria", it.categorias.toOptions("Todas")))
+            if (it.labels().isNotEmpty()) add(SelectFilter("Etiqueta", "etiqueta", it.labels().toOptions("Todas")))
         }
         add(YearFilter("Desde el año", "anioDesde"))
         add(YearFilter("Hasta el año", "anioHasta"))
