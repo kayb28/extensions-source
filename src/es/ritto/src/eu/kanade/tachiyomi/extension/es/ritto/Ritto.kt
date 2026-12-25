@@ -91,6 +91,8 @@ abstract class Ritto : KeiSource() {
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asDocument()
+        // Same missing-work guard as getMangaByUrl: no details page, no update
+        if (document.selectFirst("h1.obra-head__titulo") == null) return SMangaUpdate(manga, emptyList())
         return SMangaUpdate(
             manga = document.toSMangaDetails(),
             chapters = document.extractNextJs<ChapterListDto>()
@@ -100,7 +102,7 @@ abstract class Ritto : KeiSource() {
 
     private fun Document.toSMangaDetails() = SManga.create().apply {
         val info = info()
-        title = selectFirst("h1.obra-head__titulo")?.text().orEmpty()
+        title = selectFirst("h1.obra-head__titulo")!!.text()
         thumbnailUrl = selectFirst(".obra-head__cover img")?.absUrl("src")
         author = info["Autor"]
         artist = info["Arte"]
