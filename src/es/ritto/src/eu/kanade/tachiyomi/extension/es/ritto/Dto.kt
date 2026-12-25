@@ -15,7 +15,7 @@ class JsonLdDto(
 
 @Serializable
 class JsonLdPersonDto(
-    val name: String? = null,
+    val name: String?,
 )
 
 // One row per chapter number, one version per scan, as streamed in the work page's data
@@ -33,7 +33,7 @@ class ChapterRowDto(
                 .let { if (version.bloqueo != null) "🔒 $it" else it }
             scanlators = (listOf(version.scan) + version.colaboradores)
             chapterNumber = numero
-            dateUpload = runCatching { Instant.parse(version.publicado).toEpochMilli() }.getOrDefault(0L)
+            dateUpload = Instant.parse(version.publicado).toEpochMilli()
         }
     }
 }

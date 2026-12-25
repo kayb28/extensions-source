@@ -109,10 +109,9 @@ abstract class Ritto : KeiSource() {
     private fun Document.workType() = headingFacts().firstOrNull()
 
     private fun Document.toSMangaDetails() = SManga.create().apply {
-        // The page prints several JSON-LD blocks; the work's is the one carrying its genres or author
+        // The page prints several JSON-LD blocks; the work's is the Book one
         val jsonLd = select("script[type=application/ld+json]").firstNotNullOfOrNull { script ->
-            runCatching { script.data().parseAs<JsonLdDto>() }.getOrNull()
-                ?.takeIf { it.genre.isNotEmpty() || it.author.isNotEmpty() }
+            script.data().takeIf { it.contains("\"@type\":\"Book\"") }?.parseAs<JsonLdDto>()
         }
         title = selectFirst(".v-ficha h1")!!.text()
         thumbnailUrl = selectFirst(".v-fi-d img.v-cov")?.absUrl("src")
@@ -140,8 +139,9 @@ abstract class Ritto : KeiSource() {
     // page's streamed data under "filas", in the same shape the chapter DTOs describe
     private fun Document.chapterRows(): List<ChapterRowDto> {
         for (array in extractArrays(outerHtml(), "filas")) {
-            val rows = runCatching { array.parseAs<List<ChapterRowDto>>() }.getOrNull()
-            if (!rows.isNullOrEmpty() && rows.first().versiones.firstOrNull()?.href?.startsWith("/obra/") == true) return rows
+            // Other components stream lookalike arrays; the chapter list is the one whose versions point at chapters
+            if (!array.contains("\"versiones\":[{") || !array.contains("/capitulo/")) continue
+            return array.parseAs()
         }
         return emptyList()
     }
@@ -164,8 +164,8 @@ abstract class Ritto : KeiSource() {
     override val supportsFilterFetching = true
 
     // The filter lists ride in the catalogue's streamed data as {nombre, slug} arrays.
-    // Works carry short lists under the same keys, so the longest one that parses is the panel's;
-    // a list that cannot be read leaves its filter out instead of failing
+    // Works carry short lists under the same keys, so the longest option list is the panel's;
+    // a key with no option list at all leaves its filter out
     override suspend fun fetchFilterData(): JsonElement {
         val html = client.get("$baseUrl/catalogo", Fetch.DOCUMENT).asJsoup().outerHtml()
         return FilterDataDto(
@@ -176,11 +176,13 @@ abstract class Ritto : KeiSource() {
     }
 
     private fun extractOptions(html: String, key: String): List<FilterOptionDto> = extractArrays(html, key)
-        .mapNotNull { array -> runCatching { array.parseAs<List<FilterOptionDto>>() }.getOrNull() }
+        .filter { it.contains("\"slug\":") && it.contains("\"nombre\":") }
+        .map { it.parseAs<List<FilterOptionDto>>() }
         .maxByOrNull { it.size } ?: emptyList()
 
     // Streamed data escapes its quotes, sometimes twice; arrays under a key are cut out by
-    // bracket counting and unescaped before parsing. A bad cut fails its parse and is skipped
+    // bracket counting and unescaped before parsing. Callers pick their array by what it
+    // contains, so a broken one throws instead of being silently swallowed (repo lint rule)
     private fun extractArrays(html: String, key: String): List<String> {
         val arrays = mutableListOf<String>()
         for (match in Regex("""\\*"$key\\*":\[""").findAll(html)) {
