@@ -25615,13 +25615,13 @@
         "name": "Ritto",
         "packageName": "eu.kanade.tachiyomi.extension.es.ritto",
         "resources": {
-          "apkUrl": "https://github.com/kayb28/extensions-source/releases/download/b15ab65-1/tachiyomi-es.ritto-v1.6.2.apk",
+          "apkUrl": "https://github.com/kayb28/extensions-source/releases/download/bdbe064/tachiyomi-es.ritto-v1.6.3.apk",
           "iconUrl": "https://cdn.jsdelivr.net/gh/kayb28/extensions-source@main/src/es/ritto/res/mipmap-xxxhdpi/ic_launcher.png",
-          "jarUrl": "https://github.com/kayb28/extensions-source/releases/download/b15ab65-1/tachiyomi-es.ritto-v1.6.2.jar"
+          "jarUrl": "https://github.com/kayb28/extensions-source/releases/download/bdbe064/tachiyomi-es.ritto-v1.6.3.jar"
         },
         "extensionLib": "1.6",
-        "versionCode": "106002",
-        "versionName": "1.6.2",
+        "versionCode": "106003",
+        "versionName": "1.6.3",
         "contentWarning": "CONTENT_WARNING_MIXED",
         "sources": [
           {
