@@ -153,7 +153,7 @@ abstract class Ritto : KeiSource() {
         val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         // The reader's pages are printed in the document itself, in reading order;
         // only this chapter's own pages carry its path
-        val segments = getChapterUrl(chapter).pathSegments
+        val segments = getChapterUrl(chapter).toHttpUrl().pathSegments
         val work = segments.getOrNull(1) ?: return emptyList()
         val chapterSlug = segments.getOrNull(3) ?: return emptyList()
         val pages = Regex("""https://[^"\s]+/scans/[^"\s]+/chapters/${Regex.escape(work)}/${Regex.escape(chapterSlug)}/[^"\s]+?\.webp""")
