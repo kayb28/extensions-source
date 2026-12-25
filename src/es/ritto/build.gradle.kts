@@ -6,12 +6,12 @@ plugins {
 
 keiyoushi {
     name = "Ritto"
-    versionCode = 3
+    versionCode = 4
     contentWarning = ContentWarning.MIXED
 
     source {
         lang = "es"
-        baseUrl = "https://ritto.cc"
+        baseUrl = "https://somosrit.top"
     }
 
     deeplink {
